@@ -1,0 +1,46 @@
+name: Oracle APEX CI/CD
+
+# Dit zorgt ervoor dat je de workflow handmatig kunt starten via een knop
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy-to-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Download jouw repository code naar de tijdelijke GitHub server
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # 2. Installeer Java (dit heeft SQLcl nodig om te kunnen draaien)
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      # 3. Download en installeer Oracle SQLcl direct van Oracle
+      - name: Install Oracle SQLcl
+        run: |
+          curl -O https://download.oracle.com/otn_software/java/sqldeveloper/sqlcl-latest.zip
+          unzip -q sqlcl-latest.zip
+          echo "${GITHUB_WORKSPACE}/sqlcl/bin" >> $GITHUB_PATH
+
+      # 4. Controleer of de SQLcl installatie is gelukt
+      - name: Test SQLcl installatie
+        run: sql -V
+
+      # 5. Simulatie van de deployment (de echte database connectie voegen we later toe)
+      - name: Deploy naar TEST
+        run: |
+          echo "SQLcl is succesvol geïnstalleerd." > test-deploy.log
+          echo "Hier komt in de volgende stap het commando om met je TEST DB te verbinden." >> test-deploy.log
+
+      # 6. Sla de logs op als downloadbaar artifact (vereiste voor je opdracht)
+      - name: Upload Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-logs
+          path: test-deploy.log
