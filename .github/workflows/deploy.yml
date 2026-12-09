@@ -16,13 +16,14 @@ jobs:
       - name: Package deployable artifact
         run: |
           mkdir -p dist
-          tar -czf dist/oracle-apex-release-${GITHUB_RUN_NUMBER}.tar.gz src
+          tar -czf dist/oracle-apex-release.tar.gz src
 
       - name: Upload Deployable Artifact
         uses: actions/upload-artifact@v4
         with:
           name: deployable-release-package
-          path: dist/oracle-apex-release-${GITHUB_RUN_NUMBER}.tar.gz
+          path: dist/oracle-apex-release.tar.gz
+          if-no-files-found: error
 
   # CD Fase 1: Uitrollen naar TEST
   deploy-test:
@@ -36,7 +37,7 @@ jobs:
 
       - name: Extract Artifact & Ensure SQLcl
         run: |
-          tar -xzf oracle-apex-release-${GITHUB_RUN_NUMBER}.tar.gz
+          tar -xzf oracle-apex-release.tar.gz
           if [ ! -d "$HOME/sqlcl" ]; then
             curl -sO https://download.oracle.com/otn_software/java/sqldeveloper/sqlcl-latest.zip
             unzip -q sqlcl-latest.zip -d "$HOME"
@@ -87,7 +88,7 @@ jobs:
 
       - name: Extract Artifact
         run: |
-          tar -xzf oracle-apex-release-${GITHUB_RUN_NUMBER}.tar.gz
+          tar -xzf oracle-apex-release.tar.gz
           echo "$HOME/sqlcl/bin" >> $GITHUB_PATH
 
       - name: Deploy DB & APEX to PROD
