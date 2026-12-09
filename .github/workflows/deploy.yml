@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  # CI: Verpak de bronbestanden in één onveranderlijk artifact
+  # CI: Package source files into one immutable artifact
   build-artifact:
     runs-on: self-hosted
     steps:
@@ -25,7 +25,7 @@ jobs:
           path: dist/oracle-apex-release.tar.gz
           if-no-files-found: error
 
-  # CD Fase 1: Uitrollen naar TEST
+  # CD Stage 1: Deploy to TEST
   deploy-test:
     needs: build-artifact
     runs-on: self-hosted
@@ -35,14 +35,11 @@ jobs:
         with:
           name: deployable-release-package
 
-      - name: Extract Artifact & Ensure SQLcl
+      - name: Extract Artifact & Prepare Scripts
         run: |
           tar -xzf oracle-apex-release.tar.gz
-          if [ ! -d "$HOME/sqlcl" ]; then
-            curl -sO https://download.oracle.com/otn_software/java/sqldeveloper/sqlcl-latest.zip
-            unzip -q sqlcl-latest.zip -d "$HOME"
-          fi
-          echo "$HOME/sqlcl/bin" >> $GITHUB_PATH
+          find src/database/cicd_dev/tables src/database/cicd_dev/package_specs src/database/cicd_dev/package_bodies -name "*.sql" -exec sed -i 's/cicd_dev\.//gi' {} +
+          chmod +x "$HOME/sqlcl/bin/sql"
 
       - name: Deploy DB & APEX to TEST
         env:
@@ -50,7 +47,7 @@ jobs:
           DB_PASS: ${{ secrets.TEST_DB_PASS }}
           DB_URL: ${{ secrets.DB_CONNECT_STRING }}
         run: |
-          sql -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > test-deploy.log 2>&1
+          "$HOME/sqlcl/bin/sql" -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > test-deploy.log 2>&1
           SET ECHO ON
           WHENEVER SQLERROR EXIT SQL.SQLCODE
           @src/database/cicd_dev/tables/demo_tasks.sql
@@ -76,7 +73,7 @@ jobs:
           name: test-deployment-logs
           path: test-deploy.log
 
-  # CD Fase 2: Uitrollen naar PROD (alleen als TEST slaagt)
+  # CD Stage 2: Deploy to PROD (only if TEST succeeds)
   deploy-prod:
     needs: deploy-test
     runs-on: self-hosted
@@ -86,10 +83,11 @@ jobs:
         with:
           name: deployable-release-package
 
-      - name: Extract Artifact
+      - name: Extract Artifact & Prepare Scripts
         run: |
           tar -xzf oracle-apex-release.tar.gz
-          echo "$HOME/sqlcl/bin" >> $GITHUB_PATH
+          find src/database/cicd_dev/tables src/database/cicd_dev/package_specs src/database/cicd_dev/package_bodies -name "*.sql" -exec sed -i 's/cicd_dev\.//gi' {} +
+          chmod +x "$HOME/sqlcl/bin/sql"
 
       - name: Deploy DB & APEX to PROD
         env:
@@ -97,7 +95,7 @@ jobs:
           DB_PASS: ${{ secrets.PROD_DB_PASS }}
           DB_URL: ${{ secrets.DB_CONNECT_STRING }}
         run: |
-          sql -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > prod-deploy.log 2>&1
+          "$HOME/sqlcl/bin/sql" -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > prod-deploy.log 2>&1
           SET ECHO ON
           WHENEVER SQLERROR EXIT SQL.SQLCODE
           @src/database/cicd_dev/tables/demo_tasks.sql
