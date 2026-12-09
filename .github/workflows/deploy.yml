@@ -1,46 +1,123 @@
 name: Oracle APEX CI/CD
 
-# Dit zorgt ervoor dat je de workflow handmatig kunt starten via een knop
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
-  deploy-to-test:
-    runs-on: ubuntu-latest
-
+  # CI: Verpak de bronbestanden in één onveranderlijk artifact
+  build-artifact:
+    runs-on: self-hosted
     steps:
-      # 1. Download jouw repository code naar de tijdelijke GitHub server
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # 2. Installeer Java (dit heeft SQLcl nodig om te kunnen draaien)
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - name: Package deployable artifact
+        run: |
+          mkdir -p dist
+          tar -czf dist/oracle-apex-release-${GITHUB_RUN_NUMBER}.tar.gz src
+
+      - name: Upload Deployable Artifact
+        uses: actions/upload-artifact@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          name: deployable-release-package
+          path: dist/oracle-apex-release-${GITHUB_RUN_NUMBER}.tar.gz
 
-      # 3. Download en installeer Oracle SQLcl direct van Oracle
-      - name: Install Oracle SQLcl
+  # CD Fase 1: Uitrollen naar TEST
+  deploy-test:
+    needs: build-artifact
+    runs-on: self-hosted
+    steps:
+      - name: Download Deployable Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: deployable-release-package
+
+      - name: Extract Artifact & Ensure SQLcl
         run: |
-          curl -O https://download.oracle.com/otn_software/java/sqldeveloper/sqlcl-latest.zip
-          unzip -q sqlcl-latest.zip
-          echo "${GITHUB_WORKSPACE}/sqlcl/bin" >> $GITHUB_PATH
+          tar -xzf oracle-apex-release-${GITHUB_RUN_NUMBER}.tar.gz
+          if [ ! -d "$HOME/sqlcl" ]; then
+            curl -sO https://download.oracle.com/otn_software/java/sqldeveloper/sqlcl-latest.zip
+            unzip -q sqlcl-latest.zip -d "$HOME"
+          fi
+          echo "$HOME/sqlcl/bin" >> $GITHUB_PATH
 
-      # 4. Controleer of de SQLcl installatie is gelukt
-      - name: Test SQLcl installatie
-        run: sql -V
-
-      # 5. Simulatie van de deployment (de echte database connectie voegen we later toe)
-      - name: Deploy naar TEST
+      - name: Deploy DB & APEX to TEST
+        env:
+          DB_USER: ${{ secrets.TEST_DB_USER }}
+          DB_PASS: ${{ secrets.TEST_DB_PASS }}
+          DB_URL: ${{ secrets.DB_CONNECT_STRING }}
         run: |
-          echo "SQLcl is succesvol geïnstalleerd." > test-deploy.log
-          echo "Hier komt in de volgende stap het commando om met je TEST DB te verbinden." >> test-deploy.log
+          sql -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > test-deploy.log 2>&1
+          SET ECHO ON
+          WHENEVER SQLERROR EXIT SQL.SQLCODE
+          @src/database/cicd_dev/tables/demo_tasks.sql
+          @src/database/cicd_dev/tables/demo_live_orders.sql
+          @src/database/cicd_dev/tables/demo_constraints.sql
+          @src/database/cicd_dev/package_specs/demo_tasks_pkg.sql
+          @src/database/cicd_dev/package_bodies/demo_tasks_pkg.sql
+          BEGIN
+            apex_application_install.set_workspace('WS_TEST');
+            apex_application_install.generate_offset;
+            apex_application_install.set_schema('CICD_TEST');
+            apex_application_install.set_application_alias('TASKS_TEST');
+          END;
+          /
+          @src/database/cicd_dev/apex_apps/f100/f100.sql
+          EXIT;
+          EOF
 
-      # 6. Sla de logs op als downloadbaar artifact (vereiste voor je opdracht)
-      - name: Upload Logs
+      - name: Upload TEST Logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: deployment-logs
+          name: test-deployment-logs
           path: test-deploy.log
+
+  # CD Fase 2: Uitrollen naar PROD (alleen als TEST slaagt)
+  deploy-prod:
+    needs: deploy-test
+    runs-on: self-hosted
+    steps:
+      - name: Download Deployable Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: deployable-release-package
+
+      - name: Extract Artifact
+        run: |
+          tar -xzf oracle-apex-release-${GITHUB_RUN_NUMBER}.tar.gz
+          echo "$HOME/sqlcl/bin" >> $GITHUB_PATH
+
+      - name: Deploy DB & APEX to PROD
+        env:
+          DB_USER: ${{ secrets.PROD_DB_USER }}
+          DB_PASS: ${{ secrets.PROD_DB_PASS }}
+          DB_URL: ${{ secrets.DB_CONNECT_STRING }}
+        run: |
+          sql -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > prod-deploy.log 2>&1
+          SET ECHO ON
+          WHENEVER SQLERROR EXIT SQL.SQLCODE
+          @src/database/cicd_dev/tables/demo_tasks.sql
+          @src/database/cicd_dev/tables/demo_live_orders.sql
+          @src/database/cicd_dev/tables/demo_constraints.sql
+          @src/database/cicd_dev/package_specs/demo_tasks_pkg.sql
+          @src/database/cicd_dev/package_bodies/demo_tasks_pkg.sql
+          BEGIN
+            apex_application_install.set_workspace('WS_PROD');
+            apex_application_install.generate_offset;
+            apex_application_install.set_schema('CICD_PROD');
+            apex_application_install.set_application_alias('TASKS_PROD');
+          END;
+          /
+          @src/database/cicd_dev/apex_apps/f100/f100.sql
+          EXIT;
+          EOF
+
+      - name: Upload PROD Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-deployment-logs
+          path: prod-deploy.log
