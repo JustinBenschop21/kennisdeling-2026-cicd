@@ -1,46 +1,100 @@
 name: Oracle APEX CI/CD
 
-# Dit zorgt ervoor dat je de workflow handmatig kunt starten via een knop
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
-  deploy-to-test:
-    runs-on: ubuntu-latest
-
+  build-artifact:
+    runs-on: self-hosted
     steps:
-      # 1. Download jouw repository code naar de tijdelijke GitHub server
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Installeer Java (dit heeft SQLcl nodig om te kunnen draaien)
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - name: Verify immutable SQLcl Liquibase artifact
+        run: test -f R1-28.zip
+
+      - name: Upload Deployable Release Artifact
+        uses: actions/upload-artifact@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          name: deployable-release-package
+          path: R1-28.zip
 
-      # 3. Download en installeer Oracle SQLcl direct van Oracle
-      - name: Install Oracle SQLcl
+  deploy-test:
+    needs: build-artifact
+    runs-on: self-hosted
+    steps:
+      - name: Download Release Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: deployable-release-package
+
+      - name: Unpack & Prepare Artifact for TEST
         run: |
-          curl -O https://download.oracle.com/otn_software/java/sqldeveloper/sqlcl-latest.zip
-          unzip -q sqlcl-latest.zip
-          echo "${GITHUB_WORKSPACE}/sqlcl/bin" >> $GITHUB_PATH
+          rm -rf release_pkg && mkdir -p release_pkg
+          unzip -q R1-28.zip -d release_pkg
+          find release_pkg/releases -type f -name "*.sql" -exec sed -i 's/cicd_dev\.//gi' {} +
 
-      # 4. Controleer of de SQLcl installatie is gelukt
-      - name: Test SQLcl installatie
-        run: sql -V
-
-      # 5. Simulatie van de deployment (de echte database connectie voegen we later toe)
-      - name: Deploy naar TEST
+      - name: Deploy Liquibase & APEX to TEST
+        env:
+          DB_USER: ${{ secrets.TEST_DB_USER }}
+          DB_PASS: ${{ secrets.TEST_DB_PASS }}
+          DB_URL: ${{ secrets.DB_CONNECT_STRING }}
         run: |
-          echo "SQLcl is succesvol geïnstalleerd." > test-deploy.log
-          echo "Hier komt in de volgende stap het commando om met je TEST DB te verbinden." >> test-deploy.log
+          cd release_pkg
+          sql -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > ../test-deploy.log 2>&1
+          WHENEVER SQLERROR EXIT SQL.SQLCODE
+          BEGIN
+            apex_application_install.set_workspace('WS_TEST');
+          END;
+          /
+          @install.sql
+          EXIT;
+          EOF
 
-      # 6. Sla de logs op als downloadbaar artifact (vereiste voor je opdracht)
-      - name: Upload Logs
+      - name: Upload TEST Deployment Logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: deployment-logs
+          name: test-deployment-logs
           path: test-deploy.log
+
+  deploy-prod:
+    needs: deploy-test
+    runs-on: self-hosted
+    steps:
+      - name: Download Release Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: deployable-release-package
+
+      - name: Unpack & Prepare Artifact for PROD
+        run: |
+          rm -rf release_pkg && mkdir -p release_pkg
+          unzip -q R1-28.zip -d release_pkg
+          find release_pkg/releases -type f -name "*.sql" -exec sed -i 's/cicd_dev\.//gi' {} +
+
+      - name: Deploy Liquibase & APEX to PROD
+        env:
+          DB_USER: ${{ secrets.PROD_DB_USER }}
+          DB_PASS: ${{ secrets.PROD_DB_PASS }}
+          DB_URL: ${{ secrets.DB_CONNECT_STRING }}
+        run: |
+          cd release_pkg
+          sql -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > ../prod-deploy.log 2>&1
+          WHENEVER SQLERROR EXIT SQL.SQLCODE
+          BEGIN
+            apex_application_install.set_workspace('WS_PROD');
+          END;
+          /
+          @install.sql
+          EXIT;
+          EOF
+
+      - name: Upload PROD Deployment Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-deployment-logs
+          path: prod-deploy.log
