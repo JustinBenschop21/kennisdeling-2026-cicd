@@ -6,115 +6,93 @@ on:
   workflow_dispatch:
 
 jobs:
-  # CI: Package source files into one immutable artifact
   build-artifact:
     runs-on: self-hosted
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Package deployable artifact
-        run: |
-          mkdir -p dist
-          tar -czf dist/oracle-apex-release.tar.gz src
+      - name: Verify immutable SQLcl Liquibase artifact
+        run: test -f R1-28.zip
 
-      - name: Upload Deployable Artifact
+      - name: Upload Deployable Release Artifact
         uses: actions/upload-artifact@v4
         with:
           name: deployable-release-package
-          path: dist/oracle-apex-release.tar.gz
-          if-no-files-found: error
+          path: R1-28.zip
 
-  # CD Stage 1: Deploy to TEST
   deploy-test:
     needs: build-artifact
     runs-on: self-hosted
     steps:
-      - name: Download Deployable Artifact
+      - name: Download Release Artifact
         uses: actions/download-artifact@v4
         with:
           name: deployable-release-package
 
-      - name: Extract Artifact & Prepare Scripts
+      - name: Unpack & Prepare Artifact for TEST
         run: |
-          tar -xzf oracle-apex-release.tar.gz
-          find src/database/cicd_dev/tables src/database/cicd_dev/package_specs src/database/cicd_dev/package_bodies -name "*.sql" -exec sed -i 's/cicd_dev\.//gi' {} +
-          chmod +x "$HOME/sqlcl/bin/sql"
+          rm -rf release_pkg && mkdir -p release_pkg
+          unzip -q R1-28.zip -d release_pkg
+          find release_pkg/releases -type f -name "*.sql" -exec sed -i 's/cicd_dev\.//gi' {} +
 
-      - name: Deploy DB & APEX to TEST
+      - name: Deploy Liquibase & APEX to TEST
         env:
           DB_USER: ${{ secrets.TEST_DB_USER }}
           DB_PASS: ${{ secrets.TEST_DB_PASS }}
           DB_URL: ${{ secrets.DB_CONNECT_STRING }}
         run: |
-          "$HOME/sqlcl/bin/sql" -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > test-deploy.log 2>&1
-          SET ECHO ON
+          cd release_pkg
+          sql -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > ../test-deploy.log 2>&1
           WHENEVER SQLERROR EXIT SQL.SQLCODE
-          @src/database/cicd_dev/tables/demo_tasks.sql
-          @src/database/cicd_dev/tables/demo_live_orders.sql
-          @src/database/cicd_dev/tables/demo_constraints.sql
-          @src/database/cicd_dev/package_specs/demo_tasks_pkg.sql
-          @src/database/cicd_dev/package_bodies/demo_tasks_pkg.sql
           BEGIN
             apex_application_install.set_workspace('WS_TEST');
-            apex_application_install.generate_offset;
-            apex_application_install.set_schema('CICD_TEST');
-            apex_application_install.set_application_alias('TASKS_TEST');
           END;
           /
-          @src/database/cicd_dev/apex_apps/f100/f100.sql
+          @install.sql
           EXIT;
           EOF
 
-      - name: Upload TEST Logs
+      - name: Upload TEST Deployment Logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: test-deployment-logs
           path: test-deploy.log
 
-  # CD Stage 2: Deploy to PROD (only if TEST succeeds)
   deploy-prod:
     needs: deploy-test
     runs-on: self-hosted
     steps:
-      - name: Download Deployable Artifact
+      - name: Download Release Artifact
         uses: actions/download-artifact@v4
         with:
           name: deployable-release-package
 
-      - name: Extract Artifact & Prepare Scripts
+      - name: Unpack & Prepare Artifact for PROD
         run: |
-          tar -xzf oracle-apex-release.tar.gz
-          find src/database/cicd_dev/tables src/database/cicd_dev/package_specs src/database/cicd_dev/package_bodies -name "*.sql" -exec sed -i 's/cicd_dev\.//gi' {} +
-          chmod +x "$HOME/sqlcl/bin/sql"
+          rm -rf release_pkg && mkdir -p release_pkg
+          unzip -q R1-28.zip -d release_pkg
+          find release_pkg/releases -type f -name "*.sql" -exec sed -i 's/cicd_dev\.//gi' {} +
 
-      - name: Deploy DB & APEX to PROD
+      - name: Deploy Liquibase & APEX to PROD
         env:
           DB_USER: ${{ secrets.PROD_DB_USER }}
           DB_PASS: ${{ secrets.PROD_DB_PASS }}
           DB_URL: ${{ secrets.DB_CONNECT_STRING }}
         run: |
-          "$HOME/sqlcl/bin/sql" -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > prod-deploy.log 2>&1
-          SET ECHO ON
+          cd release_pkg
+          sql -S -L "${DB_USER}/${DB_PASS}@${DB_URL}" << 'EOF' > ../prod-deploy.log 2>&1
           WHENEVER SQLERROR EXIT SQL.SQLCODE
-          @src/database/cicd_dev/tables/demo_tasks.sql
-          @src/database/cicd_dev/tables/demo_live_orders.sql
-          @src/database/cicd_dev/tables/demo_constraints.sql
-          @src/database/cicd_dev/package_specs/demo_tasks_pkg.sql
-          @src/database/cicd_dev/package_bodies/demo_tasks_pkg.sql
           BEGIN
             apex_application_install.set_workspace('WS_PROD');
-            apex_application_install.generate_offset;
-            apex_application_install.set_schema('CICD_PROD');
-            apex_application_install.set_application_alias('TASKS_PROD');
           END;
           /
-          @src/database/cicd_dev/apex_apps/f100/f100.sql
+          @install.sql
           EXIT;
           EOF
 
-      - name: Upload PROD Logs
+      - name: Upload PROD Deployment Logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
